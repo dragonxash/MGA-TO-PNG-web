@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MAG 转图片 · 网页端</title>
+<style>
+  :root{--bg:#0f1117;--card:#1a1d27;--fg:#e6e8ef;--mut:#9aa3b2;--pri:#4f9dff;--pri2:#6c5ce7;--ok:#37d67a;--err:#ff6b6b;--bd:#2a2e3c}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--fg);padding:16px;line-height:1.5}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:var(--mut);font-size:13px;margin-bottom:16px}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:14px}
+  .drop{border:2px dashed var(--bd);border-radius:12px;padding:28px 16px;text-align:center;cursor:pointer;transition:.15s}
+  .drop:active,.drop.over{border-color:var(--pri);background:#161b29}
+  .drop b{color:var(--pri)}
+  input[type=file]{display:none}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+  label.fmt{font-size:14px;color:var(--mut);display:flex;align-items:center;gap:6px}
+  select{background:#11141d;color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;font-size:14px}
+  .btn{background:var(--pri);color:#fff;border:none;border-radius:9px;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer}
+  .btn.sec{background:#2a3040;color:var(--fg)}
+  .btn:active{transform:translateY(1px)}
+  .btn:disabled{opacity:.4;cursor:not-allowed}
+  .list{display:grid;gap:10px}
+  .item{display:flex;gap:12px;align-items:center;background:#141823;border:1px solid var(--bd);border-radius:10px;padding:10px}
+  .thumb{width:96px;height:96px;object-fit:contain;background:#0a0c12;border-radius:6px;flex:0 0 auto;cursor:zoom-in}
+  .thumb:active{opacity:.7}
+  /* 灯箱：点击缩略图弹出原始大小 */
+  .lightbox{position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:999;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:20px;overflow:auto}
+  .lightbox.open{display:flex}
+  .lightbox img{max-width:100%;max-height:80vh;object-fit:contain;background:#0a0c12;border-radius:8px;box-shadow:0 8px 40px rgba(0,0,0,.6);cursor:zoom-in;touch-action:pan-x pan-y}
+  .lightbox img.zoom{max-width:none;max-height:none;cursor:zoom-out;border-radius:0}
+  .lightbox .cap{color:var(--mut);font-size:13px;text-align:center}
+  .lightbox .x{position:absolute;top:12px;right:16px;width:42px;height:42px;border:none;border-radius:50%;background:rgba(255,255,255,.12);color:#fff;font-size:20px;cursor:pointer;line-height:1}
+  .lightbox .x:active{background:rgba(255,255,255,.25)}
+  .meta{flex:1;min-width:0;font-size:13px}
+  .meta .nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .meta .inf{color:var(--mut);font-size:12px}
+  .item .acts{display:flex;gap:6px;flex:0 0 auto}
+  .item .acts button{font-size:12px;padding:7px 10px;border-radius:7px;border:1px solid var(--bd);background:#222838;color:var(--fg);cursor:pointer}
+  .item.err{border-color:var(--err)}
+  .item.err .inf{color:var(--err)}
+  .hidden{display:none}
+  .bar{height:6px;background:#222838;border-radius:4px;overflow:hidden;margin-top:8px}
+  .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--pri),var(--pri2));transition:width .15s}
+  footer{color:var(--mut);font-size:12px;margin-top:18px;line-height:1.7}
+  code{background:#11141d;padding:1px 5px;border-radius:4px;font-size:12px}
+</style>
+</head>
+<body>
+  <h1>MAG 转图片 · 网页端</h1>
+  <div class="sub">PC-98 MAKIchan Graphics（.mag / .max）纯前端解码 → PNG / BMP / GIF / JPG。文件不上传，手机浏览器可直接用。</div>
+
+  <div class="card">
+    <div class="drop" id="drop">
+      <div>把 <b>.MAG / .MAX</b> 文件拖到这里，或 <b>点击选择</b>（可多选）</div>
+      <div style="color:var(--mut);font-size:12px;margin-top:6px">手机上从「文件管理」里选本地文件，网盘里的先下载</div>
+    </div>
+    <input type="file" id="picker" accept=".mag,.max,.MAG,.MAX,application/octet-stream" multiple>
+  </div>
+
+  <div class="card hidden" id="ctrl">
+    <div class="row">
+      <label class="fmt">导出格式
+        <select id="fmt">
+          <option value="png">PNG</option>
+          <option value="bmp">BMP</option>
+          <option value="gif">GIF</option>
+          <option value="jpg">JPG</option>
+        </select>
+      </label>
+      <button class="btn" id="dlAll">全部打包下载</button>
+      <button class="btn sec" id="clear">清空</button>
+    </div>
+    <div class="bar hidden" id="bar"><i></i></div>
+    <div class="list" id="list"></div>
+  </div>
+
+  <footer>
+    逆向自 MALOR 的 MAGL（MAGL.C + PIXEL.ASM, 1991），与 DOS 下 MAG.EXE 同一套解码流程。<br>
+    16 色 / 256 色均支持，自动处理 PC-98 的 GRB 调色板顺序与双倍高度模式。<br>
+    PNG / JPG 由浏览器原生编码；BMP / GIF 为本页手写编码器（GIF 直接用原调色板，无有损量化）。<br>
+    点击缩略图可查看原始大小。
+  </footer>
+
+  <!-- 灯箱：查看原始大小 -->
+  <div class="lightbox" id="lb">
+    <button class="x" id="lbClose" aria-label="关闭">✕</button>
+    <img id="lbImg" alt="预览">
+    <div class="cap" id="lbCap"></div>
+  </div>
+
+<script>
+// ==CORE_START==
+const MAGWEB = (function () {
+  'use strict';
+
+  const COL256 = 0x80;
+  const LINE200 = 0x01;
+
+  // Mofs[] 复制偏移表（X,Y 常量，来自 MAGL.C）
+  const MOFS_XY = [
+    [0,0],[4,0],[8,0],[16,0],[0,1],[4,1],[0,2],[4,2],[8,2],
+    [0,4],[4,4],[8,4],[0,8],[4,8],[8,8],[0,16]
+  ];
+
+  // ---------- MAG 解码 ----------
+  function decodeMag(buf) {
+    const data = new Uint8Array(buf);
+    const dv = new DataView(buf);
+    let sig = '';
+    for (let i = 0; i < 8; i++) sig += String.fromCharCode(data[i]);
+    if (sig !== 'MAKI02  ') throw new Error('不是 MAKI02 (MAG) 文件，签名=' + sig);
+
+    let i = 8;
+    while (i < data.length && data[i] !== 0x1A) i++;
+    if (i >= data.length) throw new Error('找不到 comment 结束符 0x1A');
+    const headtop = i + 1;
+    const h = data.subarray(headtop, headtop + 32);
+    if (h.length < 32) throw new Error('文件头被截断');
+
+    const screen = h[3];
+    const lx = dv.getInt16(headtop + 4, true);
+    const ly = dv.getInt16(headtop + 6, true);
+    const rx = dv.getInt16(headtop + 8, true);
+    const ry = dv.getInt16(headtop + 10, true);
+    const offa = dv.getInt32(headtop + 12, true);
+    const offb = dv.getInt32(headtop + 16, true);
+    const sizb = dv.getInt32(headtop + 20, true);
+    const offp = dv.getInt32(headtop + 24, true);
+    const sizp = dv.getInt32(headtop + 28, true);
+    const col256 = !!(screen & COL256);
+    const machine = h[1], rflg = h[2];
+
+    const xpixel = (col256 ? Math.floor(rx / 4) : Math.floor(rx / 8)) -
+                   (col256 ? Math.floor(lx / 4) : Math.floor(lx / 8)) + 1;
+    const rows = ry - ly + 1;
+    if (xpixel <= 0 || rows <= 0) throw new Error('非法尺寸 xpixel=' + xpixel + ' rows=' + rows);
+
+    const siza = Math.ceil((xpixel * rows) / 8);
+    const flagA = data.subarray(headtop + offa, headtop + offa + siza);
+    const flagB = data.subarray(headtop + offb, headtop + offb + sizb);
+    const pix = data.subarray(headtop + offp, headtop + offp + sizp);
+    const palRaw = data.subarray(headtop + 32, headtop + 32 + (col256 ? 768 : 48));
+
+    // 调色板展开：文件里是 GRB 顺序
+    const palette = [];
+    if (col256) {
+      for (let i = 0; i + 2 < palRaw.length; i += 3) {
+        palette.push([palRaw[i + 1], palRaw[i], palRaw[i + 2]]);
+      }
+    } else {
+      for (let i = 0; i + 2 < 48; i += 3) {
+        let g = palRaw[i] & 0xF0, r = palRaw[i + 1] & 0xF0, b = palRaw[i + 2] & 0xF0;
+        if (r) r |= 0x0F; if (g) g |= 0x0F; if (b) b |= 0x0F;
+        palette.push([r, g, b]);
+      }
+    }
+
+    const lineofs0 = col256 ? 2048 : 1024;
+    const mofs = MOFS_XY.map(([x, y]) => -Math.floor((x + y * lineofs0) / 2));
+
+    // 1) flag A + flag B -> 动作表 flg
+    const flg = new Uint8Array(xpixel * rows);
+    let fbi = 0;
+    for (let k = 0; k < xpixel * rows; k++) {
+      const byteidx = k >> 3, bitpos = 7 - (k & 7);
+      if ((flagA[byteidx] >> bitpos) & 1) { flg[k] = flagB[fbi]; fbi++; }
+      else flg[k] = 0;
+    }
+    // 2) 动作表纵向 XOR（对应 PIXEL.ASM 的 1 line xor）
+    for (let r = 1; r < rows; r++) {
+      const row0 = (r - 1) * xpixel, row1 = r * xpixel;
+      for (let c = 0; c < xpixel; c++) flg[row1 + c] ^= flg[row0 + c];
+    }
+
+    // 3) 像素解码写入「显存」out[]（带固定行跨距）
+    const stride = col256 ? 1024 : 512;
+    const out = new Uint8Array((ry + 1) * stride);
+    const col_off = col256 ? (lx & ~3) : ((lx >> 3) * 4);
+    const vofs = col_off + ly * stride;
+    let pptr = 0;
+    function readPixWord() {
+      const w = (pptr + 2 > pix.length) ? 0 : (pix[pptr] | (pix[pptr + 1] << 8));
+      pptr += 2; return w;
+    }
+    for (let r = 0; r < rows; r++) {
+      let edi = vofs + r * stride;
+      for (let c = 0; c < xpixel; c++) {
+        let action = flg[r * xpixel + c];
+        let nib = (action >> 4) & 0xF;
+        if (nib === 0) {
+          const w = readPixWord();
+          let al = w & 0xFF, ah = (w >> 8) & 0xFF;
+          al = ((al << 4) | (al >> 4)) & 0xFF; ah = ((ah << 4) | (ah >> 4)) & 0xFF;
+          out[edi] = al; out[edi + 1] = ah;
+        } else {
+          const o = edi + mofs[nib];
+          if (o >= 0 && o <= out.length - 2) { out[edi] = out[o]; out[edi + 1] = out[o + 1]; }
+          else { out[edi] = 0; out[edi + 1] = 0; }
+        }
+        edi += 2;
+        nib = action & 0xF;
+        if (nib === 0) {
+          const w = readPixWord();
+          let al = w & 0xFF, ah = (w >> 8) & 0xFF;
+          al = ((al << 4) | (al >> 4)) & 0xFF; ah = ((ah << 4) | (ah >> 4)) & 0xFF;
+          out[edi] = al; out[edi + 1] = ah;
+        } else {
+          const o = edi + mofs[nib];
+          if (o >= 0 && o <= out.length - 2) { out[edi] = out[o]; out[edi + 1] = out[o + 1]; }
+          else { out[edi] = 0; out[edi + 1] = 0; }
+        }
+        edi += 2;
+      }
+    }
+
+    // 4) 按 PC-98 4bpp/8bpp 布局取像素 -> RGB + 调色板索引
+    const w = rx - lx + 1, hgt = ry - ly + 1;
+    let rgb = new Uint8Array(w * hgt * 3);
+    const index = new Uint8Array(w * hgt);
+    let di = 0, ii = 0;
+    if (col256) {
+      for (let py = 0; py < hgt; py++) {
+        const base = (ly + py) * stride;
+        for (let px = 0; px < w; px++) {
+          const idx = out[base + lx + px];
+          const p = palette[idx] || [0, 0, 0];
+          rgb[di++] = p[0]; rgb[di++] = p[1]; rgb[di++] = p[2];
+          index[ii++] = idx;
+        }
+      }
+    } else {
+      for (let py = 0; py < hgt; py++) {
+        const base = (ly + py) * stride;
+        for (let px = 0; px < w; px++) {
+          const byte = out[base + ((lx + px) >> 1)];
+          const nib = (((lx + px) & 1) === 0) ? (byte & 0x0F) : ((byte >> 4) & 0x0F);
+          const p = palette[nib] || [0, 0, 0];
+          rgb[di++] = p[0]; rgb[di++] = p[1]; rgb[di++] = p[2];
+          index[ii++] = nib;
+        }
+      }
+    }
+
+    // 5) 双倍高度
+    let double_h = false;
+    if (!col256 && (screen & LINE200)) { if (machine !== 0x03) double_h = true; }
+    else if (machine === 0x03 && rflg === 4) double_h = true;
+    if (double_h) {
+      const nh = hgt * 2;
+      const nimg = new Uint8Array(w * nh * 3);
+      const nidx = new Uint8Array(w * nh);
+      for (let py = 0; py < hgt; py++) {
+        for (let px = 0; px < w; px++) {
+          const o = (py * w + px) * 3, d0 = (py * 2 * w + px) * 3, d1 = ((py * 2 + 1) * w + px) * 3;
+          nimg[d0] = rgb[o]; nimg[d0 + 1] = rgb[o + 1]; nimg[d0 + 2] = rgb[o + 2];
+          nimg[d1] = rgb[o]; nimg[d1 + 1] = rgb[o + 1]; nimg[d1 + 2] = rgb[o + 2];
+          const i0 = py * w + px;
+          nidx[py * 2 * w + px] = index[i0];
+          nidx[(py * 2 + 1) * w + px] = index[i0];
+        }
+      }
+      rgb = nimg; index = nidx;
+    }
+    const H = double_h ? hgt * 2 : hgt;
+
+    return { w, h: H, rgb, palette, index, col256, double_h,
+             lx, ly, rx, ry, machine, screen, ncolors: palette.length };
+  }
+
+  // ---------- BMP（24 位，无压缩）----------
+  function encodeBMP(rgb, w, h) {
+    const rowSize = (w * 3 + 3) & ~3;
+    const pixSize = rowSize * h;
+    const fileSize = 54 + pixSize;
+    const buf = new Uint8Array(fileSize);
+    const dv = new DataView(buf.buffer);
+    buf[0] = 0x42; buf[1] = 0x4D;                 // 'BM'
+    dv.setUint32(2, fileSize, true);
+    dv.setUint32(10, 54, true);
+    dv.setUint32(14, 40, true);                   // BITMAPINFOHEADER size
+    dv.setInt32(18, w, true);
+    dv.setInt32(22, h, true);
+    dv.setUint16(26, 1, true);                    // planes
+    dv.setUint16(28, 24, true);                   // bpp
+    dv.setUint32(34, pixSize, true);
+    dv.setUint32(38, 2835, true);                 // ~72 DPI
+    dv.setUint32(42, 2835, true);
+    let off = 54;
+    for (let y = h - 1; y >= 0; y--) {
+      const src = y * w * 3;
+      for (let x = 0; x < w; x++) {
+        const s = src + x * 3;
+        buf[off++] = rgb[s + 2]; buf[off++] = rgb[s + 1]; buf[off++] = rgb[s];
+      }
+      for (let p = 0; p < rowSize - w * 3; p++) buf[off++] = 0;
+    }
+    return buf;
+  }
+
+  // ---------- GIF（调色板索引 + 无压缩 LZW）----------
+  function encodeGIF(rgb, w, h, palette, index) {
+    const ncolors = palette.length;
+    let bits = Math.max(2, Math.ceil(Math.log2(Math.max(2, ncolors))));
+    const gctSize = 1 << bits;
+    const minCode = Math.max(2, bits);
+    const gct = new Uint8Array(gctSize * 3);
+    for (let i = 0; i < ncolors; i++) {
+      gct[i * 3] = palette[i][0]; gct[i * 3 + 1] = palette[i][1]; gct[i * 3 + 2] = palette[i][2];
+    }
+    const chunks = [];
+    const push = (a) => chunks.push(a instanceof Uint8Array ? a : Uint8Array.from(a));
+    push([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);   // GIF89a
+    const lsd = new Uint8Array(7);
+    lsd[0] = w & 0xFF; lsd[1] = (w >> 8) & 0xFF;
+    lsd[2] = h & 0xFF; lsd[3] = (h >> 8) & 0xFF;
+    lsd[4] = 0xF0 | (bits - 1);                   // GCT flag + size
+    push(lsd);
+    push(gct);
+    const imgd = new Uint8Array(10);
+    imgd[0] = 0x2C;
+    // GIF 图像描述符：0=0x2C 1-2=left 3-4=top 5-6=width 7-8=height 9=packed
+    imgd[5] = w & 0xFF; imgd[6] = (w >> 8) & 0xFF;
+    imgd[7] = h & 0xFF; imgd[8] = (h >> 8) & 0xFF;
+    push(imgd);
+    push([minCode]);
+    push(encodeLZW(index, minCode));
+    push([0x3B]);                                 // trailer
+    let total = 0; for (const c of chunks) total += c.length;
+    const out = new Uint8Array(total); let o = 0;
+    for (const c of chunks) { out.set(c, o); o += c.length; }
+    return out;
+  }
+
+  function encodeLZW(index, minCode) {
+    const clearCode = 1 << minCode;
+    const eoiCode = clearCode + 1;
+    // 每 N 个数据码发一次 clear 重置字典，使码长恒为 minCode+1。
+    // N 必须保守：字典峰值 2^minCode+2+N 要严格小于 2^(minCode+1)-1，
+    // 否则解码端（含 early-change 变体）会提前把码长 +1 导致错位。
+    const codesPerClear = Math.max(1, (1 << minCode) - 4);
+    const out = [];
+    let cur = [], bitBuf = 0, bitCnt = 0;
+    function emit(code) {
+      bitBuf |= code << bitCnt;
+      bitCnt += minCode + 1;
+      while (bitCnt >= 8) {
+        cur.push(bitBuf & 0xFF); bitBuf >>= 8; bitCnt -= 8;
+        if (cur.length === 255) { out.push(255); for (const b of cur) out.push(b); cur = []; }
+      }
+    }
+    emit(clearCode);
+    let count = 0;
+    for (let i = 0; i < index.length; i++) {
+      emit(index[i] & 0xFF);
+      if (++count === codesPerClear) { emit(clearCode); count = 0; }
+    }
+    emit(eoiCode);                       // 先发 EOI，再冲刷剩余位，顺序不能反
+    if (bitCnt > 0) cur.push(bitBuf & 0xFF);
+    if (cur.length > 0) { out.push(cur.length); for (const b of cur) out.push(b); }
+    out.push(0);
+    return Uint8Array.from(out);
+  }
+
+  // ---------- 画到 canvas（PNG / JPG 用浏览器原生编码）----------
+  function rgbToCanvas(rgb, w, h) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const cx = c.getContext('2d');
+    const id = cx.createImageData(w, h);
+    for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
+      id.data[j] = rgb[i]; id.data[j + 1] = rgb[i + 1]; id.data[j + 2] = rgb[i + 2]; id.data[j + 3] = 255;
+    }
+    cx.putImageData(id, 0, 0);
+    return c;
+  }
+
+  // ---------- 极简 ZIP（仅存储，不压缩）----------
+  function crc32(buf) {
+    let c, crc = ~0;
+    for (let i = 0; i < buf.length; i++) {
+      c = (crc ^ buf[i]) & 0xFF;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (c >>> 1) ^ 0xEDB88320 : (c >>> 1);
+      crc = (crc >>> 8) ^ c;
+    }
+    return (~crc) >>> 0;
+  }
+  function zipStore(files) {
+    const parts = []; const cds = []; let off = 0;
+    for (const f of files) {
+      const name = new TextEncoder().encode(f.name);
+      const data = f.data;
+      const crc = crc32(data);
+      const lh = new Uint8Array(30 + name.length);
+      const dv = new DataView(lh.buffer);
+      dv.setUint32(0, 0x04034b50, true);
+      dv.setUint16(4, 20, true); dv.setUint16(6, 0, true);
+      dv.setUint16(8, 0, true); dv.setUint16(10, 0, true);
+      dv.setUint16(12, 0, true);
+      dv.setUint32(14, crc, true);
+      dv.setUint32(18, data.length, true);
+      dv.setUint32(22, data.length, true);
+      dv.setUint16(26, name.length, true);
+      dv.setUint16(28, 0, true);
+      lh.set(name, 30);
+      parts.push(lh, data);
+      const cd = new Uint8Array(46 + name.length);
+      const cv = new DataView(cd.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0, true); cv.setUint16(10, 0, true);
+      cv.setUint16(12, 0, true); cv.setUint16(14, 0, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, data.length, true);
+      cv.setUint32(24, data.length, true);
+      cv.setUint16(28, name.length, true);
+      cv.setUint16(30, 0, true); cv.setUint16(32, 0, true); cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true); cv.setUint32(38, 0, true);
+      cv.setUint32(42, off, true);               // local header offset 在偏移 42
+      cd.set(name, 46);
+      cds.push(cd);
+      off += lh.length + data.length;
+    }
+    let cdTotal = 0; for (const c of cds) cdTotal += c.length;
+    const eo = new Uint8Array(22);
+    const ev = new DataView(eo.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+    ev.setUint32(12, cdTotal, true);
+    ev.setUint32(16, off, true);
+    return [...parts, ...cds, eo];
+  }
+
+  return { decodeMag, encodeBMP, encodeGIF, rgbToCanvas, zipStore, crc32 };
+})();
+if (typeof window !== 'undefined') window.MAGWEB = MAGWEB;
+// ==CORE_END==
+
+// ---------------- 以下为浏览器 UI ----------------
+if (typeof document !== 'undefined') (function () {
+  const { decodeMag, encodeBMP, encodeGIF, rgbToCanvas, zipStore } = window.MAGWEB;
+  const $ = (s) => document.querySelector(s);
+  const drop = $('#drop'), picker = $('#picker'), ctrl = $('#ctrl'),
+        listEl = $('#list'), fmtSel = $('#fmt'), bar = $('#bar'),
+        barI = bar.querySelector('i');
+
+  const items = [];  // {name, blobUrl, thumb, size, info, err}
+
+  function human(n) {
+    return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB';
+  }
+  function base(name) { return name.replace(/\.(mag|max)$/i, ''); }
+
+  async function handleFiles(fileList) {
+    const files = Array.from(fileList);
+    for (const f of files) {
+      const buf = await f.arrayBuffer();
+      let item;
+      try {
+        const d = decodeMag(buf);
+        const thumb = rgbToCanvas(d.rgb, d.w, d.h).toDataURL('image/png');
+        item = {
+          name: f.name, w: d.w, h: d.h, buf, decoded: d, thumb,
+          info: `${d.w}×${d.h} · ${d.ncolors} 色 · ${d.col256 ? '256' : '16'}${d.double_h ? ' · 双倍高' : ''}`
+        };
+      } catch (e) {
+        item = { name: f.name, err: e.message };
+      }
+      items.push(item);
+    }
+    ctrl.classList.remove('hidden');
+    render();
+  }
+
+  async function encode(item, fmt) {
+    const d = item.decoded;
+    if (fmt === 'png' || fmt === 'jpg') {
+      const c = rgbToCanvas(d.rgb, d.w, d.h);
+      const blob = await new Promise((r) => c.toBlob(r, fmt === 'png' ? 'image/png' : 'image/jpeg', 0.92));
+      return blob;
+    }
+    if (fmt === 'bmp') return new Blob([encodeBMP(d.rgb, d.w, d.h)], { type: 'image/bmp' });
+    if (fmt === 'gif') return new Blob([encodeGIF(d.rgb, d.w, d.h, d.palette, d.index)], { type: 'image/gif' });
+  }
+
+  function saveBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  function render() {
+    listEl.innerHTML = '';
+    for (const it of items) {
+      const li = document.createElement('div');
+      li.className = 'item' + (it.err ? ' err' : '');
+      const thumb = it.err ? '' : `<img class="thumb" src="${it.thumb}" alt="预览">`;
+      const inf = it.err ? '解码失败：' + it.err : it.info;
+      const acts = it.err ? '' : `<button data-act="dl">下载</button>`;
+      li.innerHTML = `<div>${thumb}</div><div class="meta"><div class="nm">${it.name}</div><div class="inf">${inf}</div></div><div class="acts">${acts}</div>`;
+      if (!it.err) {
+        li.querySelector('.thumb').onclick = () => openLightbox(it);
+        li.querySelector('[data-act=dl]').onclick = async () => {
+          const fmt = fmtSel.value;
+          saveBlob(await encode(it, fmt), base(it.name) + '.' + fmt);
+        };
+      }
+      listEl.appendChild(li);
+    }
+  }
+
+  /* ---------- 灯箱：点击缩略图看原始大小 ---------- */
+  const lb = $('#lb'), lbImg = $('#lbImg'), lbCap = $('#lbCap'), lbClose = $('#lbClose');
+  function openLightbox(it) {
+    lbImg.src = it.thumb;                       // thumb 就是原始尺寸的 PNG dataURL
+    lbImg.classList.remove('zoom');             // 默认适配屏幕
+    lbCap.textContent = `${it.name} · ${it.w}×${it.h} 像素（再点图片 1:1 查看，双击/手势缩放）`;
+    lb.classList.add('open');
+  }
+  lbImg.onclick = () => lbImg.classList.toggle('zoom');   // 适配屏幕 ↔ 原始 1:1
+  lbClose.onclick = () => lb.classList.remove('open');
+  lb.addEventListener('click', (ev) => { if (ev.target === lb) lb.classList.remove('open'); });
+
+  $('#dlAll').onclick = async () => {
+    const fmt = fmtSel.value;
+    const ok = items.filter((i) => !i.err);
+    if (!ok.length) return;
+    bar.classList.remove('hidden');
+    const out = [];
+    for (let i = 0; i < ok.length; i++) {
+      const blob = await encode(ok[i], fmt);
+      const ab = new Uint8Array(await blob.arrayBuffer());
+      out.push({ name: base(ok[i].name) + '.' + fmt, data: ab });
+      barI.style.width = Math.round((i + 1) / ok.length * 100) + '%';
+    }
+    const zip = zipStore(out);
+    const blob = new Blob(zip, { type: 'application/zip' });
+    saveBlob(blob, 'mag2' + fmt + '_' + ok.length + '.zip');
+    bar.classList.add('hidden');
+    barI.style.width = '0';
+  };
+
+  $('#clear').onclick = () => { items.length = 0; ctrl.classList.add('hidden'); picker.value = ''; render(); };
+
+  drop.onclick = () => picker.click();
+  picker.onchange = () => { if (picker.files[0]) handleFiles(picker.files); };
+  ['dragover', 'dragenter'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (ev) => { if (ev.dataTransfer.files[0]) handleFiles(ev.dataTransfer.files); });
+})();
+</script>
+</body>
+</html>

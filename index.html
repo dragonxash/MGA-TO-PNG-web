@@ -77,6 +77,33 @@
     <div class="list" id="list"></div>
   </div>
 
+  <!-- 反向转换：图片 → MAG -->
+  <div class="card" id="invCard">
+    <h2 style="font-size:16px;margin:0 0 8px">反向转换：图片 → MAG</h2>
+    <div class="sub" style="margin-bottom:10px">上传普通图片（PNG/JPG/BMP/GIF/WebP），降为 16 色或 256 色后编码为 PC-98 MAG 文件。</div>
+    <div class="drop" id="imgDrop">
+      <div>点击选择图片（或拖入），支持 <b>PNG / JPG / BMP / GIF / WebP</b></div>
+      <div style="color:var(--mut);font-size:12px;margin-top:6px">大图建议先缩放到 PC-98 分辨率（如 640×400），文件会更大更慢</div>
+    </div>
+    <input type="file" id="imgPicker" accept="image/*">
+    <div class="row" style="margin-top:12px">
+      <label class="fmt">目标色数
+        <select id="magColors">
+          <option value="16">16 色（PC-98 标准）</option>
+          <option value="256">256 色</option>
+        </select>
+      </label>
+      <button class="btn" id="toMagBtn" disabled>转成 MAG</button>
+    </div>
+    <div id="magPrevWrap" class="hidden" style="margin-top:10px">
+      <img id="magPrev" alt="转换预览" style="max-width:100%;max-height:300px;border-radius:8px;background:#0a0c12;display:block">
+      <div class="meta" style="margin-top:6px">
+        <div class="nm" id="magPrevName"></div>
+        <div class="inf" id="magPrevInfo"></div>
+      </div>
+    </div>
+  </div>
+
   <footer>
     逆向自 MALOR 的 MAGL（MAGL.C + PIXEL.ASM, 1991），与 DOS 下 MAG.EXE 同一套解码流程。<br>
     16 色 / 256 色均支持，自动处理 PC-98 的 GRB 调色板顺序与双倍高度模式。<br>
@@ -377,6 +404,148 @@ const MAGWEB = (function () {
     return c;
   }
 
+  // ---------- 量化：RGBA → 调色板 + 索引（中位切分）----------
+  function quantize(rgba, w, h, ncolors) {
+    const n = w * h;
+    const px = [];
+    for (let i = 0; i < n; i++) px.push([rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]);
+    // 中位切分：递归把颜色空间沿最大范围通道二分
+    const boxes = [px];
+    while (boxes.length < ncolors) {
+      let bi = -1, best = -1;
+      for (let i = 0; i < boxes.length; i++) {
+        const b = boxes[i];
+        if (b.length < 2) continue;
+        let rmin = 255, rmax = 0, gmin = 255, gmax = 0, bmin = 255, bmax = 0;
+        for (const p of b) {
+          if (p[0] < rmin) rmin = p[0]; if (p[0] > rmax) rmax = p[0];
+          if (p[1] < gmin) gmin = p[1]; if (p[1] > gmax) gmax = p[1];
+          if (p[2] < bmin) bmin = p[2]; if (p[2] > bmax) bmax = p[2];
+        }
+        const range = Math.max(rmax - rmin, gmax - gmin, bmax - bmin);
+        if (range > best) { best = range; bi = i; }
+      }
+      if (bi < 0) break;
+      const box = boxes[bi];
+      let rmin = 255, rmax = 0, gmin = 255, gmax = 0, bmin = 255, bmax = 0;
+      for (const p of box) {
+        if (p[0] < rmin) rmin = p[0]; if (p[0] > rmax) rmax = p[0];
+        if (p[1] < gmin) gmin = p[1]; if (p[1] > gmax) gmax = p[1];
+        if (p[2] < bmin) bmin = p[2]; if (p[2] > bmax) bmax = p[2];
+      }
+      const ch = (rmax - rmin >= gmax - gmin && rmax - rmin >= bmax - bmin) ? 0
+               : (gmax - gmin >= bmax - bmin) ? 1 : 2;
+      box.sort((a, b) => a[ch] - b[ch]);
+      const mid = box.length >> 1;
+      boxes.splice(bi, 1, box.slice(0, mid), box.slice(mid));
+    }
+    // 每盒平均色
+    const palette = boxes.map(box => {
+      let r = 0, g = 0, b = 0;
+      for (const p of box) { r += p[0]; g += p[1]; b += p[2]; }
+      const k = Math.max(1, box.length);
+      return [Math.round(r / k), Math.round(g / k), Math.round(b / k)];
+    });
+    // 最近色匹配
+    const index = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
+      let bi2 = 0, bd = 1e18;
+      for (let c = 0; c < palette.length; c++) {
+        const dr = r - palette[c][0], dg = g - palette[c][1], db = b - palette[c][2];
+        const d = dr * dr + dg * dg + db * db;
+        if (d < bd) { bd = d; bi2 = c; }
+      }
+      index[i] = bi2;
+    }
+    return { palette, index };
+  }
+
+  // ---------- MAG 编码（反向转换）----------
+  // 输入 {w,h,palette,index,col256}，输出合法 MAKI02 文件字节。
+  // 策略：动作表全 0（flagA 全 0、flagB 空），所有像素以原始数据写入 pix 流，
+  // 即解码器的 readPixWord 分支，保证任何 MAG 解码器都能还原。
+  function encodeMag(o) {
+    const col256 = !!o.col256;
+    const w = o.w, h = o.h;
+    // 头部控制字段：保证不触发双倍高度分支
+    const machine = col256 ? 0x03 : 0x01;
+    const rflg = col256 ? 0x10 : 0x00;
+    const screen = col256 ? 0x80 : 0x00;
+    const lx = 0, ly = 0, rx = w - 1, ry = h - 1;
+    const stride = col256 ? 1024 : 512;
+    const xpixel = Math.floor(rx / (col256 ? 4 : 8)) + 1;   // lx=0
+    const rows = h;
+    const siza = Math.ceil((xpixel * rows) / 8);
+
+    // 构造「显存布局」out：col256 每像素 1 字节；16 色每 2 像素 1 字节（偶像素低半字节）
+    const out = new Uint8Array((ry + 1) * stride);
+    if (col256) {
+      for (let py = 0; py < h; py++) {
+        const base = ly * stride + py * stride;
+        for (let px = 0; px < w; px++) out[base + px] = o.index[py * w + px];
+      }
+    } else {
+      for (let py = 0; py < h; py++) {
+        const base = ly * stride + py * stride;
+        for (let px = 0; px < w; px++) {
+          const oi = (lx + px) >> 1, idx = o.index[py * w + px] & 0x0F;
+          if (((lx + px) & 1) === 0) out[base + oi] = (out[base + oi] & 0xF0) | idx;
+          else out[base + oi] = (out[base + oi] & 0x0F) | (idx << 4);
+        }
+      }
+    }
+
+    // 导出 pix：从 vofs 起每行 xpixel*4 字节，逐字节做 nibble-swap（解码器的逆）
+    const col_off = col256 ? (lx & ~3) : ((lx >> 3) * 4);
+    const vofs = col_off + ly * stride;
+    const pixLen = rows * xpixel * 4;
+    const pix = new Uint8Array(pixLen);
+    let p = 0;
+    for (let r = 0; r < rows; r++) {
+      const base = vofs + r * stride;
+      for (let k = 0; k < xpixel * 4; k++) {
+        const b = out[base + k];
+        pix[p++] = ((b << 4) | (b >> 4)) & 0xFF;
+      }
+    }
+
+    // 调色板（文件里是 GRB 顺序；16 色只取高 4 位）
+    const palRaw = new Uint8Array(col256 ? 768 : 48);
+    for (let i = 0; i < (col256 ? 256 : 16); i++) {
+      const c = o.palette[i] || [0, 0, 0];
+      if (col256) { palRaw[i * 3] = c[1]; palRaw[i * 3 + 1] = c[0]; palRaw[i * 3 + 2] = c[2]; }
+      else { palRaw[i * 3] = c[1] & 0xF0; palRaw[i * 3 + 1] = c[0] & 0xF0; palRaw[i * 3 + 2] = c[2] & 0xF0; }
+    }
+
+    // 组装：签名 + comment + 0x1A + 32B 头 + 调色板 + flagA(全0) + flagB(空) + pix
+    const comment = 'MAG encoded by MAG-to-PNG-web (nib=0, uncompressed)';
+    const headtop = 8 + comment.length + 1;
+    const offa = 32 + palRaw.length;
+    const offb = offa + siza;
+    const offp = offb;
+    const sizp = pix.length;
+    const total = headtop + offp + sizp;
+    const buf = new Uint8Array(total);
+    const dv = new DataView(buf.buffer);
+    for (let i = 0; i < 8; i++) buf[i] = 'MAKI02  '.charCodeAt(i);
+    for (let i = 0; i < comment.length; i++) buf[8 + i] = comment.charCodeAt(i);
+    buf[8 + comment.length] = 0x1A;
+    const ht = headtop;
+    buf[ht + 0] = 0; buf[ht + 1] = machine; buf[ht + 2] = rflg; buf[ht + 3] = screen;
+    dv.setInt16(ht + 4, lx, true); dv.setInt16(ht + 6, ly, true);
+    dv.setInt16(ht + 8, rx, true); dv.setInt16(ht + 10, ry, true);
+    dv.setInt32(ht + 12, offa, true);
+    dv.setInt32(ht + 16, offb, true);
+    dv.setInt32(ht + 20, 0, true);      // sizb = 0
+    dv.setInt32(ht + 24, offp, true);
+    dv.setInt32(ht + 28, sizp, true);
+    buf.set(palRaw, ht + 32);
+    buf.set(new Uint8Array(siza), ht + offa);   // flagA 全 0
+    buf.set(pix, ht + offp);
+    return buf;
+  }
+
   // ---------- 极简 ZIP（仅存储，不压缩）----------
   function crc32(buf) {
     let c, crc = ~0;
@@ -433,14 +602,14 @@ const MAGWEB = (function () {
     return [...parts, ...cds, eo];
   }
 
-  return { decodeMag, encodeBMP, encodeGIF, rgbToCanvas, zipStore, crc32 };
+  return { decodeMag, encodeBMP, encodeGIF, rgbToCanvas, zipStore, crc32, quantize, encodeMag };
 })();
 if (typeof window !== 'undefined') window.MAGWEB = MAGWEB;
 // ==CORE_END==
 
 // ---------------- 以下为浏览器 UI ----------------
 if (typeof document !== 'undefined') (function () {
-  const { decodeMag, encodeBMP, encodeGIF, rgbToCanvas, zipStore } = window.MAGWEB;
+  const { decodeMag, encodeBMP, encodeGIF, rgbToCanvas, zipStore, quantize, encodeMag } = window.MAGWEB;
   const $ = (s) => document.querySelector(s);
   const drop = $('#drop'), picker = $('#picker'), ctrl = $('#ctrl'),
         listEl = $('#list'), fmtSel = $('#fmt'), bar = $('#bar'),
@@ -550,6 +719,77 @@ if (typeof document !== 'undefined') (function () {
   ['dragover', 'dragenter'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.remove('over'); }));
   drop.addEventListener('drop', (ev) => { if (ev.dataTransfer.files[0]) handleFiles(ev.dataTransfer.files); });
+
+  /* ---------- 反向转换：图片 → MAG ---------- */
+  const imgDrop = $('#imgDrop'), imgPicker = $('#imgPicker'),
+        magColors = $('#magColors'), toMagBtn = $('#toMagBtn'),
+        magPrevWrap = $('#magPrevWrap'), magPrev = $('#magPrev'),
+        magPrevName = $('#magPrevName'), magPrevInfo = $('#magPrevInfo');
+  let imgItem = null;   // {name, rgba, w, h}
+
+  imgDrop.onclick = () => imgPicker.click();
+  imgPicker.onchange = () => { if (imgPicker.files[0]) loadImageFile(imgPicker.files[0]); };
+  ['dragover', 'dragenter'].forEach((e) => imgDrop.addEventListener(e, (ev) => { ev.preventDefault(); imgDrop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((e) => imgDrop.addEventListener(e, (ev) => { ev.preventDefault(); imgDrop.classList.remove('over'); }));
+  imgDrop.addEventListener('drop', (ev) => { if (ev.dataTransfer.files[0]) loadImageFile(ev.dataTransfer.files[0]); });
+
+  function loadImageFile(file) {
+    const url = URL.createObjectURL(file);
+    const im = new Image();
+    im.onload = () => {
+      // 画到 canvas 读像素（限制超大图，防止卡死）
+      const MAX = 1024;
+      let w = im.naturalWidth, h = im.naturalHeight;
+      const scale = Math.min(1, MAX / Math.max(w, h));
+      if (scale < 1) { w = Math.max(1, Math.round(w * scale)); h = Math.max(1, Math.round(h * scale)); }
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const cx = c.getContext('2d');
+      cx.drawImage(im, 0, 0, w, h);
+      const id = cx.getImageData(0, 0, w, h);
+      imgItem = { name: file.name, rgba: id.data, w, h };
+      magPrev.src = url;
+      magPrevWrap.classList.remove('hidden');
+      magPrevName.textContent = file.name;
+      magPrevInfo.textContent = `${w}×${h} · 等待转换`;
+      toMagBtn.disabled = false;
+      URL.revokeObjectURL(url);
+    };
+    im.onerror = () => { alert('图片读取失败，换个文件试试'); };
+    im.src = url;
+  }
+
+  toMagBtn.onclick = async () => {
+    if (!imgItem) return;
+    const ncolors = parseInt(magColors.value, 10);
+    toMagBtn.disabled = true;
+    toMagBtn.textContent = '转换中…';
+    try {
+      // 量化
+      const q = quantize(imgItem.rgba, imgItem.w, imgItem.h, ncolors);
+      const col256 = ncolors >= 256;
+      // 编码 MAG
+      const mag = encodeMag({ w: imgItem.w, h: imgItem.h, palette: q.palette, index: q.index, col256 });
+      // 预览：用量化后的调色板渲染
+      const rgb = new Uint8Array(imgItem.w * imgItem.h * 3);
+      for (let i = 0; i < imgItem.w * imgItem.h; i++) {
+        const p = q.palette[q.index[i]];
+        rgb[i * 3] = p[0]; rgb[i * 3 + 1] = p[1]; rgb[i * 3 + 2] = p[2];
+      }
+      magPrev.src = rgbToCanvas(rgb, imgItem.w, imgItem.h).toDataURL('image/png');
+      magPrevName.textContent = imgItem.name;
+      magPrevInfo.textContent = `${imgItem.w}×${imgItem.h} · ${col256 ? '256' : '16'} 色 · ${human(mag.length)}`;
+      // 下载
+      const outName = imgItem.name.replace(/\.[^.]+$/, '') + '.mag';
+      saveBlob(new Blob([mag], { type: 'application/octet-stream' }), outName);
+      toMagBtn.textContent = '转成 MAG';
+      toMagBtn.disabled = false;
+    } catch (e) {
+      toMagBtn.textContent = '转成 MAG';
+      toMagBtn.disabled = false;
+      alert('转换失败：' + e.message);
+    }
+  };
 })();
 </script>
 </body>
